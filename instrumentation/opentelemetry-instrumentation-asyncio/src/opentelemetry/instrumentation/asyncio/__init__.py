@@ -120,8 +120,10 @@ class AsyncioInstrumentor(BaseInstrumentor):
         return _instruments
 
     def _instrument(self, **kwargs):
-        self._tracer = get_tracer(__name__, __version__, kwargs.get("tracer_provider"))
-        self._meter = get_meter(__name__, __version__, kwargs.get("meter_provider"))
+        self._tracer = get_tracer(
+            __name__, __version__, kwargs.get("tracer_provider"))
+        self._meter = get_meter(__name__, __version__,
+                                kwargs.get("meter_provider"))
 
         self._coros_name_to_trace = get_coros_to_trace()
         self._future_active_enabled = get_future_trace_enabled()
@@ -167,7 +169,8 @@ class AsyncioInstrumentor(BaseInstrumentor):
                     args = (self.trace_item(first_arg),) + args[1:]
                 # Check if it's a list and wrap each item
                 elif isinstance(first_arg, list):
-                    args = ([self.trace_item(item) for item in first_arg],) + args[1:]
+                    args = ([self.trace_item(item)
+                            for item in first_arg],) + args[1:]
             return method(*args, **kwargs)
 
         _wrap(asyncio, method_name, wrap_coro_or_future)
@@ -221,25 +224,34 @@ class AsyncioInstrumentor(BaseInstrumentor):
         if _is_instrumented(func):
             return func
 
-        start = default_timer()
         func_name = getattr(func, "__name__", None)
         if func_name is None and isinstance(func, functools.partial):
             func_name = func.func.__name__
-        span = (
-            self._tracer.start_span(f"{ASYNCIO_PREFIX} to_thread-" + func_name)
-            if func_name in self._to_thread_name_to_trace
-            else None
-        )
-        attr = {"type": "to_thread", "name": func_name}
-        exception = None
-        try:
-            attr["state"] = "finished"
-            return func
-        except Exception:
-            attr["state"] = "exception"
-            raise
-        finally:
-            self.record_process(start, attr, span, exception)
+
+        def wrapped(*args, **kwargs):
+            start = default_timer()
+            span = (
+                self._tracer.start_span(
+                    f"{ASYNCIO_PREFIX} to_thread-" + func_name
+                )
+                if func_name in self._to_thread_name_to_trace
+                else None
+            )
+            attr = {"type": "to_thread", "name": func_name}
+            exception = None
+
+            try:
+                result = func(*args, **kwargs)
+                attr["state"] = "finished"
+                return result
+            except Exception as exc:
+                exception = exc
+                attr["state"] = "exception"
+                raise
+            finally:
+                self.record_process(start, attr, span, exception)
+
+        return wrapped
 
     def trace_item(self, coro_or_future):
         """Trace a coroutine or future item."""
@@ -300,14 +312,16 @@ class AsyncioInstrumentor(BaseInstrumentor):
             return future
 
         start = default_timer()
-        span = self._tracer.start_span(f"{ASYNCIO_PREFIX} future") if self._future_active_enabled else None
+        span = self._tracer.start_span(
+            f"{ASYNCIO_PREFIX} future") if self._future_active_enabled else None
 
         def callback(f):
             attr = {
                 "type": "future",
                 "state": ("cancelled" if f.cancelled() else determine_state(f.exception())),
             }
-            self.record_process(start, attr, span, None if f.cancelled() else f.exception())
+            self.record_process(start, attr, span,
+                                None if f.cancelled() else f.exception())
 
         future.add_done_callback(callback)
         return future
